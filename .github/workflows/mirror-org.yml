@@ -1,0 +1,43 @@
+name: Mirror to our-harness
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-org
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'sibetlyf/dsh-knowledge'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Mirror all branches and tags to our-harness/dsh-knowledge
+        env:
+          ORG_SYNC_TOKEN: ${{ secrets.ORG_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ORG_SYNC_TOKEN:-}" ]; then
+            echo "ORG_SYNC_TOKEN secret is not configured" >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add mirror "https://x-access-token:${ORG_SYNC_TOKEN}@github.com/our-harness/dsh-knowledge.git"
+          git fetch --prune --tags origin "+refs/heads/*:refs/remotes/origin/*"
+          git push --prune mirror "refs/remotes/origin/*:refs/heads/*"
+          git push --force mirror "refs/tags/*:refs/tags/*"
