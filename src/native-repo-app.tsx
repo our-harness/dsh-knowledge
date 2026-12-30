@@ -866,7 +866,7 @@ export interface KnowledgeNativeRepoProps {
   /** Jump directly to a DSH session in the main conversation workspace. */
   onOpenSession?: ((sessionId: string) => void) | undefined
   /** Right column: receives the file currently previewed, or undefined, plus its sourceSessionId when available. */
-  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined; sourceSessionId?: string | undefined }) => ReactNode
+  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined; sourceSessionId?: string | undefined; fileScoped?: boolean | undefined }) => ReactNode
 }
 
 export function KnowledgeNativeRepo({
@@ -2489,6 +2489,7 @@ export function KnowledgeNativeRepo({
           {...(sessionPane ? {
             renderChatPane: (doc, overrideSessionId) => sessionPane({
               apiBase,
+              fileScoped: true,
               ...(overrideSessionId ? { sourceSessionId: overrideSessionId } : doc?.sourceSessionId ? { sourceSessionId: doc.sourceSessionId } : {}),
               file: doc ? {
                 id: doc.id,

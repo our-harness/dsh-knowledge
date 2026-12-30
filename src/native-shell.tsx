@@ -40,7 +40,7 @@ export function KnowledgeNativeShell({ state, documentTitle, error, onRefresh, b
   const refreshDisabled = busy === true || onRefresh === undefined
   return (
     <div className="dsh-knowledge-native-shell" data-native-shell="true" data-native-shell-state={state}>
-      <header className="dsh-knowledge-native-shell-bar" aria-label="知识库状态">
+      {/* <header className="dsh-knowledge-native-shell-bar" aria-label="知识库状态">
         <strong className="dsh-knowledge-native-shell-title">知识库</strong>
         {hasTitle && <span className="dsh-knowledge-native-shell-document" title={title}>{title}</span>}
         <span
@@ -59,7 +59,7 @@ export function KnowledgeNativeShell({ state, documentTitle, error, onRefresh, b
           onClick={onRefresh}
           title="刷新知识库页面并复查连接"
         >刷新</button>}
-      </header>
+      </header> */}
       <div className="dsh-knowledge-native-shell-body">{children}</div>
     </div>
   )

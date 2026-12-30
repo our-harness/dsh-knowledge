@@ -26,7 +26,8 @@ import { withBrowserBasePath } from './base-path.js'
 import { KnowledgeNativeShell } from './native-shell.js'
 import { installSelectionMemory, setMemorySession } from './selection-memory.js'
 import { KnowledgeNativeRepo } from './native-repo-app.js'
-import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService } from './native-session-pane.js'
+import { NativeSessionPane, type NativeFileUploadService, type NativeSessionsService, type NativeSessionReference } from './native-session-pane.js'
+import { attachPreviewFile, type PreviewConversationFile, type PreviewConversationService } from './file-conversation-attachment.js'
 import { knowledgeDesignCss } from './design-tokens.js'
 import { availableActivitySession, deriveCurrentSession } from './knowledge-activity-state.js'
 import { supportsDockedPanels } from './docked-panel-compat.js'
@@ -707,6 +708,7 @@ function KnowledgeWorkspace(allProps: ConversationSlotProps & { client: ClientCo
   // The right column mirrors the real DSH session; no plugin-owned model call.
   const sessions = client.get('sessions') as NativeSessionsService | undefined
   const fileUpload = client.get('fileUpload') as NativeFileUploadService | undefined
+  const conversation = client.get('conversation') as PreviewConversationService | undefined
   const sidebarRight = client.get('sidebarRight') as { openResourceIn?: (sessionId: string, address: string) => void } | undefined
   // Entry documents render natively; notes / writeback / citation views still
   // need the management page, so they keep the embedded iframe below.
@@ -915,13 +917,13 @@ function KnowledgeWorkspace(allProps: ConversationSlotProps & { client: ClientCo
 
   return (
     <section className="dsh-knowledge-workspace" data-knowledge-surface="workspace" aria-labelledby="dsh-knowledge-workspace-title">
-      <header className="dsh-knowledge-workspace-header">
+      {/* <header className="dsh-knowledge-workspace-header">
         <div>
           <button type="button" data-knowledge-workspace-close onClick={workspace.close} aria-label="返回会话" title="返回会话"><IconChevronLeftOutline14 size={15} /></button>
           <IconDataOutline16 size={18} />
           <span><h2 id="dsh-knowledge-workspace-title">资料库</h2><p>文档、Wiki 图谱与资料管理</p></span>
         </div>
-      </header>
+      </header> */}
       <KnowledgeNativeShell
         state={panelState}
         documentTitle={documentTitle}
@@ -948,8 +950,21 @@ function KnowledgeWorkspace(allProps: ConversationSlotProps & { client: ClientCo
                     workspace.close()
                   }
                 }}
-                sessionPane={({ file: previewedFile, apiBase, sourceSessionId }) => (
-                  runtimeSlotProps.SessionProvider && runtimeSlotProps.renderSlot
+                sessionPane={({ file: previewedFile, apiBase, sourceSessionId, fileScoped }) => (
+                  fileScoped && previewedFile
+                    ? <FileScopedConversation
+                        key={JSON.stringify([apiBase, previewedFile.id, sourceSessionId])}
+                        file={previewedFile}
+                        apiBase={apiBase}
+                        sourceSessionId={sourceSessionId}
+                        sessions={sessions}
+                        cwd={projectId}
+                        fileUpload={fileUpload}
+                        conversation={conversation}
+                        SessionProvider={runtimeSlotProps.SessionProvider}
+                        renderSlot={runtimeSlotProps.renderSlot}
+                      />
+                    : runtimeSlotProps.SessionProvider && runtimeSlotProps.renderSlot
                     ? <EmbeddedDshConversation
                         sessions={sessions}
                         targetSessionId={sourceSessionId ?? sessionId}
@@ -989,8 +1004,58 @@ function KnowledgeWorkspace(allProps: ConversationSlotProps & { client: ClientCo
   )
 }
 
+function FileScopedConversation({ file, apiBase, sourceSessionId, sessions, cwd, fileUpload, conversation, SessionProvider, renderSlot }: {
+  file: { id: string; name: string; url: string; kind: 'text' | 'binary' }
+  apiBase: string | undefined
+  sourceSessionId: string | undefined
+  sessions: NativeSessionsService | undefined
+  cwd: string | undefined
+  fileUpload: NativeFileUploadService | undefined
+  conversation: PreviewConversationService | undefined
+  SessionProvider: React.ComponentType<{ session: unknown; children?: React.ReactNode }> | undefined
+  renderSlot: ((name: string, props: Record<string, unknown>) => React.ReactNode) | undefined
+}) {
+  const storageKey = `dsh-knowledge.file-session.${JSON.stringify([apiBase ?? '', cwd ?? '', file.id])}`
+  const [activeId, setActiveId] = useState<string | undefined>(() => {
+    try { return globalThis.localStorage?.getItem(storageKey) || sourceSessionId } catch { return sourceSessionId }
+  })
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState('')
+  const rememberSession = (id: string) => {
+    try { globalThis.localStorage?.setItem(storageKey, id) } catch { /* private mode */ }
+    setActiveId(id)
+  }
+  const start = async () => {
+    if (!sessions?.create || creating) return
+    setCreating(true)
+    setError('')
+    try {
+      const id = await sessions.create(cwd ? { cwd } : undefined)
+      rememberSession(id)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '创建会话失败')
+    } finally {
+      setCreating(false)
+    }
+  }
+  if (!activeId) return (
+    <aside className="dsh-knowledge-repo-session dsh-kn-native-chat" aria-label="资料对话">
+      <div className="dsh-kn-native-chat-empty">
+        <p>{error || '当前文件暂无对话'}</p>
+        <button type="button" onClick={() => { void start() }} disabled={creating || !sessions?.create}>
+          {creating ? '正在创建…' : '新建会话'}
+        </button>
+      </div>
+    </aside>
+  )
+  const needsAttachment = activeId !== sourceSessionId
+  return SessionProvider && renderSlot && (!needsAttachment || typeof conversation?.createDrafts === 'function' && typeof conversation.input?.for === 'function')
+    ? <EmbeddedDshConversation sessions={sessions} targetSessionId={activeId} cwd={cwd} SessionProvider={SessionProvider} renderSlot={renderSlot} onSessionCreated={rememberSession} {...(needsAttachment && conversation ? { attachment: { file, conversation } } : {})} />
+    : <NativeSessionPane sessions={sessions} sessionId={activeId} cwd={cwd} fileUpload={fileUpload} file={file} apiBase={apiBase} directSession requireFileAttachment={needsAttachment} onSessionCreated={rememberSession} />
+}
+
 function EmbeddedConversationChatView({ renderSlot }: Record<string, unknown>): JSX.Element {
-  return (renderSlot as (name: string, props: Record<string, unknown>) => JSX.Element)('conversation.session', { view: 'chat' })
+  return (renderSlot as (name: string, props: Record<string, unknown>) => JSX.Element)('conversation.session', {})
 }
 
 function EmbeddedConversationContent(props: Record<string, unknown>): JSX.Element {
@@ -1016,17 +1081,24 @@ function EmbeddedDshConversation({
   cwd,
   SessionProvider,
   renderSlot,
+  onSessionCreated,
+  attachment,
 }: {
   sessions: NativeSessionsService | undefined
   targetSessionId: string | undefined
   cwd: string | undefined
   SessionProvider: React.ComponentType<{ session: unknown; children?: React.ReactNode }>
   renderSlot: (name: string, props: Record<string, unknown>) => React.ReactNode
+  onSessionCreated?: ((id: string) => void) | undefined
+  attachment?: { file: PreviewConversationFile; conversation: PreviewConversationService } | undefined
 }) {
   const [activeId, setActiveId] = useState<string | undefined>(targetSessionId)
-  const [sessionRef, setSessionRef] = useState<unknown>(undefined)
+  const [sessionRef, setSessionRef] = useState<NativeSessionReference>()
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  const [attachmentState, setAttachmentState] = useState<'loading' | 'ready' | 'error'>(attachment ? 'loading' : 'ready')
+  const [attachmentError, setAttachmentError] = useState('')
+  const [attachmentRetry, setAttachmentRetry] = useState(0)
 
   useEffect(() => {
     setActiveId(targetSessionId)
@@ -1036,9 +1108,10 @@ function EmbeddedDshConversation({
     setError('')
     if (!activeId || !sessions?.retain) {
       setSessionRef(undefined)
+      if (activeId && !sessions?.retain) setError('当前宿主没有会话服务，无法打开对话。')
       return
     }
-    let ref: { release?(): void } | undefined
+    let ref: NativeSessionReference | undefined
     try {
       ref = sessions.retain(activeId, { source: 'knowledge-sidechat' })
       setSessionRef(ref)
@@ -1051,6 +1124,31 @@ function EmbeddedDshConversation({
     }
   }, [activeId, sessions])
 
+  const attachmentFile = attachment?.file
+  const attachmentService = attachment?.conversation
+  useEffect(() => {
+    if (!attachmentFile || !attachmentService || !activeId) {
+      setAttachmentState('ready')
+      return undefined
+    }
+    setAttachmentState('loading')
+    if (!sessionRef) return undefined
+    const controller = new AbortController()
+    void sessionRef.ready.then(async binding => {
+      if (controller.signal.aborted) return
+      if (!binding.ctx) throw new Error('会话上下文不可用')
+      if (binding.sessionId && binding.sessionId !== activeId) throw new Error('会话已切换，请重试关联文件')
+      await attachPreviewFile(attachmentService, activeId, binding.ctx, attachmentFile, controller.signal)
+      if (controller.signal.aborted) return
+      setAttachmentState('ready')
+    }).catch(failure => {
+      if (controller.signal.aborted) return
+      setAttachmentError(failure instanceof Error ? failure.message : '关联文件失败')
+      setAttachmentState('error')
+    })
+    return () => controller.abort()
+  }, [sessionRef, activeId, attachmentService, attachmentFile?.id, attachmentFile?.url, attachmentFile?.name, attachmentFile?.kind, attachmentRetry])
+
   const startNewSession = async () => {
     if (!sessions?.create || creating) return
     setCreating(true)
@@ -1058,6 +1156,7 @@ function EmbeddedDshConversation({
     try {
       const id = await sessions.create(cwd ? { cwd } : undefined)
       setActiveId(id)
+      onSessionCreated?.(id)
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建会话失败')
     } finally {
@@ -1072,6 +1171,13 @@ function EmbeddedDshConversation({
           <p>{error}</p>
           <button type="button" onClick={() => { void startNewSession() }} disabled={creating}>新建会话</button>
         </div>
+      ) : attachmentState === 'error' ? (
+        <div className="dsh-kn-native-chat-empty" role="alert">
+          <p>{attachmentError}</p>
+          <button type="button" onClick={() => setAttachmentRetry(value => value + 1)}>重试关联文件</button>
+        </div>
+      ) : attachmentState === 'loading' ? (
+        <div className="dsh-kn-native-chat-empty" role="status">正在关联当前文件…</div>
       ) : sessionRef ? (
         <SessionProvider session={sessionRef}>
           {renderSlot('knowledge.embedded.conversation', {})}

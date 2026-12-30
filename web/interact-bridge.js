@@ -15,11 +15,41 @@
   current = ''
   refs = []
   turns = []
-  let activeBlobUrl = null
+  let activeOfficeViewer = null
+  let officeViewerPromise = null
+  let previewSequence = 0
+  const bridgeAssetUrl = document.currentScript?.src || location.href
   let editingDocId = ''
   let realQuotaBytes = 0
   let realLimitBytes = 20 * 1024 * 1024 * 1024
   const tagIdByName = new Map()
+
+  function loadOfficeViewer() {
+    if (window.DshKnowledgeOpenFile) return Promise.resolve(window.DshKnowledgeOpenFile)
+    if (!officeViewerPromise) {
+      const source = new URL(bridgeAssetUrl, location.href)
+      const asset = name => {
+        const url = new URL(name, source)
+        url.search = source.search
+        return url.href
+      }
+      if (!document.getElementById('dshOfficeViewerCss')) {
+        const style = document.createElement('link')
+        style.id = 'dshOfficeViewerCss'
+        style.rel = 'stylesheet'
+        style.href = asset('open-file.css')
+        document.head.appendChild(style)
+      }
+      officeViewerPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = asset('open-file.js')
+        script.onload = () => window.DshKnowledgeOpenFile ? resolve(window.DshKnowledgeOpenFile) : reject(new Error('预览组件不可用'))
+        script.onerror = () => { script.remove(); reject(new Error('预览组件加载失败')) }
+        document.head.appendChild(script)
+      }).catch(error => { officeViewerPromise = null; throw error })
+    }
+    return officeViewerPromise
+  }
 
   // 注入 Markdown 纸张渲染与可视化编辑分栏样式
   if (!$('#dshBridgeStyle')) {
@@ -163,18 +193,18 @@
   }
 
   // 在左侧 #storage 下方挂载低调的次要入口：「我的 Wiki」与「设置」（不作为主要内容）
-  function mountAuxFooter() {
-    const storageEl = $('#storage')
-    if (!storageEl || $('#dshAuxFooter')) return
-    const bar = document.createElement('div')
-    bar.id = 'dshAuxFooter'
-    bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px var(--rail-start, 16px) 10px;border-top:1px solid var(--line);font-size:12px;color:var(--hint);flex:none'
-    bar.innerHTML =
-      `<button type="button" class="link" ${act('openWiki')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Sparkles', 14)}<span>我的 Wiki</span></button>` +
-      `<button type="button" class="link" ${act('openSettings')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Settings', 14)}<span>设置</span></button>`
-    storageEl.insertAdjacentElement('afterend', bar)
-  }
-  mountAuxFooter()
+  // function mountAuxFooter() {
+  //   const storageEl = $('#storage')
+  //   if (!storageEl || $('#dshAuxFooter')) return
+  //   const bar = document.createElement('div')
+  //   bar.id = 'dshAuxFooter'
+  //   bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px var(--rail-start, 16px) 10px;border-top:1px solid var(--line);font-size:12px;color:var(--hint);flex:none'
+  //   bar.innerHTML =
+  //     `<button type="button" class="link" ${act('openWiki')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Sparkles', 14)}<span>我的 Wiki</span></button>` +
+  //     `<button type="button" class="link" ${act('openSettings')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Settings', 14)}<span>设置</span></button>`
+  //   storageEl.insertAdjacentElement('afterend', bar)
+  // }
+  // mountAuxFooter()
 
   async function resolveApiBase() {
     if (API_BASE) return API_BASE
@@ -335,35 +365,16 @@
     }
   }
 
-  // 保留 interact.html 100% 原生 preview() / dock() / renderHead() / #docFind 交互，仅注入真实后端数据与媒体 Blob URL
   const origRenderHead = renderHead
   renderHead = function realRenderHead() {
     origRenderHead()
     const d = pane()
     const actEl = $('#previewHead .act')
     if (!d || !actEl) return
-    const fmt = d.fmt.toUpperCase()
-    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
-    const isHtml = fmt === 'HTML' || fmt === 'HTM'
-    const isTextEditable = !isOffice && fmt !== 'PDF' && !isImg(fmt) && !media(fmt)
     if (editingDocId && editingDocId === d.id) {
       actEl.insertAdjacentHTML('afterbegin',
         btn('realCancelEdit', '退出编辑', d.id, 'link') +
         btn('realSaveEdit', '保存', d.id, 'btn primary', 'Check'))
-      return
-    }
-    if (isOffice) {
-      actEl.insertAdjacentHTML('afterbegin',
-        btn('realToggleText', d._showText ? '版式预览' : '提取正文', d.id, 'link') +
-        btn('realUniverEdit', 'Univer 编辑', d.id, 'btn', 'Pencil'))
-    } else if (isHtml) {
-      actEl.insertAdjacentHTML('afterbegin',
-        btn('realToggleText', d._showText ? '网页预览' : '查看源码', d.id, 'link') +
-        btn('realInlineEdit', '编辑', d.id, 'btn', 'Pencil'))
-    } else if (isTextEditable) {
-      actEl.insertAdjacentHTML('afterbegin', btn('realInlineEdit', '编辑', d.id, 'btn', 'Pencil'))
-    } else if (fmt === 'PDF') {
-      actEl.insertAdjacentHTML('afterbegin', btn('realToggleText', d._showText ? 'PDF 原件' : '提取正文', d.id, 'link'))
     }
   }
 
@@ -407,10 +418,11 @@
 
   const origPreview = preview
   preview = async function realPreview() {
+    const request = ++previewSequence
+    if (activeOfficeViewer) { activeOfficeViewer.destroy(); activeOfficeViewer = null }
     const d = pane()
     if (!d) {
       editingDocId = ''
-      if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
       return origPreview()
     }
     if (editingDocId && editingDocId !== d.id) {
@@ -421,10 +433,8 @@
       return
     }
     const base = await resolveApiBase()
+    if (request !== previewSequence || pane()?.id !== d.id) return
     const fmt = d.fmt.toUpperCase()
-    const isPdf = fmt === 'PDF'
-    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
-    const isHtml = fmt === 'HTML' || fmt === 'HTM'
 
     // 并行拉取正文、引用反查与 180 天操作日志
     const metaPromise = Promise.all([
@@ -445,95 +455,35 @@
       }))
     })
 
-    // 1. 音视频：直接设 d.url 交给原型原生 preview() 渲染（含 Range 206），并在直链失败时自动回退 Blob URL
-    if (media(fmt)) {
-      const fileUrl = `${base}/docs/${encodeURIComponent(d.id)}/file`
-      d.url = fileUrl
-      origPreview()
-      const mediaEl = $('#doc audio, #doc video')
-      if (mediaEl) {
-        mediaEl.onerror = async () => {
-          try {
-            const res = await fetch(fileUrl, { credentials: 'include', headers: HEADERS })
-            if (!res.ok) return
-            if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl)
-            activeBlobUrl = URL.createObjectURL(await res.blob())
-            if (pane()?.id === d.id) mediaEl.src = activeBlobUrl
-          } catch {}
-        }
-      }
-      void metaPromise
-      return
-    }
-
-    // 2. 用户主动切到「提取正文」或纯文本/Markdown 文档
-    const isMdLike = ['MD', 'MARKDOWN', 'WEB', 'RICH'].includes(fmt)
-    if (d._showText || (!isPdf && !isOffice && !isHtml && !isImg(fmt))) {
-      const savedUrl = d.url
-      d.url = ''
-      if (isMdLike && !d._showText) {
-        $('#doc').style.maxWidth = '880px'
-        $('#doc').innerHTML = '<div class="empty">正在渲染文档…</div>'
-        $('#dock').innerHTML = ''
-        await metaPromise
-        if (pane()?.id !== d.id) { d.url = savedUrl; return }
-        $('#doc').style.maxWidth = '880px'
-        $('#doc').innerHTML = `<article class="dsh-md-paper">${renderMarkdownHtml(d._bodyText || '')}</article>`
-        $('#dock').innerHTML = ''
-        return
-      }
-      origPreview()
-      await metaPromise
-      if (pane()?.id !== d.id) { d.url = savedUrl; return }
-      origPreview()
-      return
-    }
-
-    // 3. 图片 / PDF / Office(PDF) / HTML：通过 fetch 拉取 Blob URL 绕开 CSP sandbox，再按原型容器渲染
-    origPreview()
-    if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
-    const ep = isOffice ? `docs/${encodeURIComponent(d.id)}/office-preview` : `docs/${encodeURIComponent(d.id)}/file`
+    renderHead()
+    $('#stage').classList.remove('noFile')
+    $('#doc').style.cssText = ''
+    $('#doc').style.maxWidth = 'none'
+    $('#doc').innerHTML = '<div class="empty">正在加载文件预览…</div>'
+    $('#dock').innerHTML = ''
+    $('#docFind').hidden = true
+    $('#find').value = ''
+    viewer.scrollTo({ top: 0, left: 0, behavior: 'instant' })
     try {
-      const res = await fetch(`${base}/${ep}`, {
-        credentials: 'include',
-        headers: { ...HEADERS, accept: (isPdf || isOffice) ? 'application/pdf' : '*/*' },
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      if (isHtml) {
-        const htmlText = await res.text()
-        if (pane()?.id !== d.id) return
-        $('#doc').style.maxWidth = '1120px'
-        $('#doc').innerHTML = ''
-        const ifr = document.createElement('iframe')
-        ifr.sandbox = 'allow-same-origin allow-scripts'
-        ifr.srcdoc = htmlText
-        ifr.style.cssText = 'width:100%;height:calc(100dvh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff'
-        $('#doc').appendChild(ifr)
-        $('#dock').innerHTML = ''
-      } else {
-        const buf = await res.arrayBuffer()
-        const mime = (isPdf || isOffice) ? 'application/pdf' : (res.headers.get('content-type') || 'application/octet-stream')
-        activeBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }))
-        if (pane()?.id !== d.id) return
-        if (isImg(fmt)) {
-          d.url = activeBlobUrl
-          origPreview()
-        } else {
-          // PDF 与 Office(PDF) 宽幅展示
-          $('#doc').style.maxWidth = '1120px'
-          $('#doc').innerHTML = `<iframe title="${esc(d.name)}" src="${activeBlobUrl}" style="width:100%;height:calc(100dvh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>`
-          $('#dock').innerHTML = ''
-        }
-      }
+      const [runtime, response] = await Promise.all([
+        loadOfficeViewer(),
+        fetch(`${base}/docs/${encodeURIComponent(d.id)}/file`, { credentials: 'include', headers: { ...HEADERS, accept: '*/*' } }),
+      ])
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.blob()
+      if (request !== previewSequence || pane()?.id !== d.id) return
+      const host = document.createElement('div')
+      host.style.cssText = 'width:100%;height:calc(100dvh - 160px);min-height:320px'
+      $('#doc').replaceChildren(host)
+      const baseName = d.original || d.name || '文件'
+      const extension = ['WEB', 'RICH'].includes(fmt) ? 'md' : fmt.toLowerCase()
+      const markdownFallback = data.type.toLowerCase().startsWith('text/markdown') && !/\.(md|markdown)$/iu.test(baseName)
+      const name = markdownFallback ? `${baseName}.md` : /\.[a-z0-9]+$/iu.test(baseName) ? baseName : `${baseName}.${extension}`
+      activeOfficeViewer = runtime.render({ container: host, data, name })
       void metaPromise
     } catch (err) {
-      await metaPromise
-      if (pane()?.id !== d.id) return
-      // 版式预览失败自动平滑降级到原型提取正文页
-      d._showText = true
-      d.url = ''
-      origPreview()
-      toast(`版式预览暂不可用（${err.message}），已切换为提取正文`)
+      if (request !== previewSequence || pane()?.id !== d.id) return
+      $('#doc').innerHTML = `<div class="empty"><strong>文件预览不可用</strong><span>${esc(err?.message || '请稍后重试')}</span>${btn('realRetryPreview', '重试', d.id, 'btn', 'RefreshCw')}</div>`
     }
   }
 
@@ -724,6 +674,8 @@
   }
 
   function enterInlineEdit(d) {
+    previewSequence++
+    if (activeOfficeViewer) { activeOfficeViewer.destroy(); activeOfficeViewer = null }
     closePop()
     if (current !== d.id) {
       current = d.id
@@ -1095,10 +1047,7 @@
       }, 600)
       return
     }
-    if (doName === 'realToggleText') {
-      const d = get(id)
-      if (!d) return
-      d._showText = !d._showText
+    if (doName === 'realRetryPreview') {
       void preview()
       return
     }
@@ -1151,6 +1100,40 @@
     }
     return origExec(doName, id, el)
   }
+
+  let hostChatEnabled = false
+  function notifyPreviewChanged() {
+    if (!hostChatEnabled) return
+    const doc = pane()
+    window.parent.postMessage({
+      type: 'dsh-interact-action',
+      action: 'preview-changed',
+      docId: doc?.id || '',
+      title: doc?.name || '',
+      originalFilename: doc?.original || '',
+      format: doc?.fmt || '',
+      sourceSessionId: doc?.sourceSessionId || '',
+    }, window.location.origin)
+  }
+  const originalSyncLibraryPanels = syncLibraryPanels
+  syncLibraryPanels = function () {
+    originalSyncLibraryPanels()
+    notifyPreviewChanged()
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.origin !== window.location.origin || event.data?.type !== 'dsh-interact-host' || event.data.action !== 'enable-chat') return
+    if (hostChatEnabled) return
+    hostChatEnabled = true
+    const chatName = $('#chatName')
+    chatName.hidden = true
+    chatName.parentElement.insertAdjacentHTML('beforeend', '<span class="row" style="padding-left:7px">' + spark + '<span>资料对话</span></span>')
+    for (const selector of ['#messages', '.composeArea']) {
+      const element = $(selector)
+      element.inert = true
+      element.setAttribute('aria-hidden', 'true')
+    }
+    notifyPreviewChanged()
+  })
 
   // 启动加载真实数据 + 订阅 SSE 实时推送
   void resolveApiBase().then(base => {
