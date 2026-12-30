@@ -15,11 +15,41 @@
   current = ''
   refs = []
   turns = []
-  let activeBlobUrl = null
+  let activeOfficeViewer = null
+  let officeViewerPromise = null
+  let previewSequence = 0
+  const bridgeAssetUrl = document.currentScript?.src || location.href
   let editingDocId = ''
   let realQuotaBytes = 0
   let realLimitBytes = 20 * 1024 * 1024 * 1024
   const tagIdByName = new Map()
+
+  function loadOfficeViewer() {
+    if (window.DshKnowledgeOpenFile) return Promise.resolve(window.DshKnowledgeOpenFile)
+    if (!officeViewerPromise) {
+      const source = new URL(bridgeAssetUrl, location.href)
+      const asset = name => {
+        const url = new URL(name, source)
+        url.search = source.search
+        return url.href
+      }
+      if (!document.getElementById('dshOfficeViewerCss')) {
+        const style = document.createElement('link')
+        style.id = 'dshOfficeViewerCss'
+        style.rel = 'stylesheet'
+        style.href = asset('open-file.css')
+        document.head.appendChild(style)
+      }
+      officeViewerPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = asset('open-file.js')
+        script.onload = () => window.DshKnowledgeOpenFile ? resolve(window.DshKnowledgeOpenFile) : reject(new Error('预览组件不可用'))
+        script.onerror = () => { script.remove(); reject(new Error('预览组件加载失败')) }
+        document.head.appendChild(script)
+      }).catch(error => { officeViewerPromise = null; throw error })
+    }
+    return officeViewerPromise
+  }
 
   // 注入 Markdown 纸张渲染与可视化编辑分栏样式
   if (!$('#dshBridgeStyle')) {
@@ -53,7 +83,6 @@
       .dsh-ed-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0}
       .dsh-ed-grid.single{grid-template-columns:1fr}
       .dsh-ed-pane{height:100%;min-height:0;overflow:auto;border:1px solid var(--line2);border-radius:8px;box-sizing:border-box}
-      ${window.parent && window.parent !== window ? '#chat,#chatGrip,#chatTab{display:none!important}' : ''}
     `
     document.head.appendChild(st)
   }
@@ -164,18 +193,18 @@
   }
 
   // 在左侧 #storage 下方挂载低调的次要入口：「我的 Wiki」与「设置」（不作为主要内容）
-  function mountAuxFooter() {
-    const storageEl = $('#storage')
-    if (!storageEl || $('#dshAuxFooter')) return
-    const bar = document.createElement('div')
-    bar.id = 'dshAuxFooter'
-    bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px var(--rail-start, 16px) 10px;border-top:1px solid var(--line);font-size:12px;color:var(--hint);flex:none'
-    bar.innerHTML =
-      `<button type="button" class="link" ${act('openWiki')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Sparkles', 14)}<span>我的 Wiki</span></button>` +
-      `<button type="button" class="link" ${act('openSettings')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Settings', 14)}<span>设置</span></button>`
-    storageEl.insertAdjacentElement('afterend', bar)
-  }
-  mountAuxFooter()
+  // function mountAuxFooter() {
+  //   const storageEl = $('#storage')
+  //   if (!storageEl || $('#dshAuxFooter')) return
+  //   const bar = document.createElement('div')
+  //   bar.id = 'dshAuxFooter'
+  //   bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px var(--rail-start, 16px) 10px;border-top:1px solid var(--line);font-size:12px;color:var(--hint);flex:none'
+  //   bar.innerHTML =
+  //     `<button type="button" class="link" ${act('openWiki')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Sparkles', 14)}<span>我的 Wiki</span></button>` +
+  //     `<button type="button" class="link" ${act('openSettings')} style="display:inline-flex;align-items:center;gap:5px;color:var(--mut);font-size:12px;font-weight:400;padding:3px 6px;border-radius:6px">${ico('Settings', 14)}<span>设置</span></button>`
+  //   storageEl.insertAdjacentElement('afterend', bar)
+  // }
+  // mountAuxFooter()
 
   async function resolveApiBase() {
     if (API_BASE) return API_BASE
@@ -336,73 +365,20 @@
     }
   }
 
-  let lastNotifiedDocId = ''
-  function notifySelectedDoc(d) {
-    if (!window.parent || window.parent === window) return
-    const nextId = d ? d.id : ''
-    if (nextId === lastNotifiedDocId) return
-    lastNotifiedDocId = nextId
-    if (!d) return
-    window.parent.postMessage({
-      type: 'dsh-interact-action',
-      action: 'select-doc',
-      docId: d.id,
-      title: d.name || d.id,
-      originalFilename: d.original || d.name || d.id,
-      format: (d.fmt || 'md').toLowerCase(),
-      sourceSessionId: d.sourceSessionId || d.sessionId || '',
-    }, '*')
-  }
-
-  // 保留 interact.html 100% 原生 preview() / dock() / renderHead() / #docFind 交互，仅注入真实后端数据与媒体 Blob URL
   const origRenderHead = renderHead
   renderHead = function realRenderHead() {
     origRenderHead()
-    const headEl = $('#previewHead')
     const d = pane()
-    notifySelectedDoc(d)
-    // 统一上边栏：避免不同页面/未选文档时上边栏忽隐忽现
-    if (headEl) headEl.hidden = false
     const actEl = $('#previewHead .act')
-    if (!actEl) return
-    if (!d) {
-      const titleEl = $('#previewTitle')
-      if (titleEl && !titleEl.textContent.trim()) titleEl.textContent = '资料预览'
-      if (!actEl.querySelector('[data-do="toggleChat"]')) {
-        actEl.innerHTML = btn('toggleChat', 'AI 对话', '', 'btn', 'MessageCircleMore')
-      }
-      return
-    }
-    const fmt = d.fmt.toUpperCase()
-    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
-    const isHtml = fmt === 'HTML' || fmt === 'HTM'
-    const isTextEditable = !isOffice && fmt !== 'PDF' && !isImg(fmt) && !media(fmt)
+    if (!d || !actEl) return
     if (editingDocId && editingDocId === d.id) {
       actEl.insertAdjacentHTML('afterbegin',
-        btn('realVersionHistory', '历史版本', d.id, 'link') +
         btn('realCancelEdit', '退出编辑', d.id, 'link') +
         btn('realSaveEdit', '保存', d.id, 'btn primary', 'Check'))
-      return
-    }
-    if (isOffice) {
-      actEl.insertAdjacentHTML('afterbegin',
-        btn('realToggleText', d._showText ? '版式预览' : '提取正文', d.id, 'link') +
-        btn('realUniverEdit', 'Univer 编辑', d.id, 'btn', 'Pencil'))
-    } else if (isHtml) {
-      actEl.insertAdjacentHTML('afterbegin',
-        btn('realVersionHistory', '历史版本', d.id, 'link') +
-        btn('realToggleText', d._showText ? '网页预览' : '查看源码', d.id, 'link') +
-        btn('realInlineEdit', '编辑', d.id, 'btn', 'Pencil'))
-    } else if (isTextEditable) {
-      actEl.insertAdjacentHTML('afterbegin',
-        btn('realVersionHistory', '历史版本', d.id, 'link') +
-        btn('realInlineEdit', '编辑', d.id, 'btn', 'Pencil'))
-    } else if (fmt === 'PDF') {
-      actEl.insertAdjacentHTML('afterbegin', btn('realToggleText', d._showText ? 'PDF 原件' : '提取正文', d.id, 'link'))
     }
   }
 
-  // 在行内更多菜单（⋯）中也补齐「编辑 / 历史版本 / Univer 编辑 / 高级编辑器」
+  // 在行内更多菜单（⋯）中也补齐「编辑 / Univer 编辑 / 高级编辑器」
   const origActions = actions
   actions = function realActions(anchor, id) {
     origActions(anchor, id)
@@ -416,84 +392,7 @@
     } else if (isEditableText) {
       pop.insertAdjacentHTML('afterbegin',
         menu('realInlineEdit', 'Pencil', '在线编辑', d.id) +
-        menu('realVersionHistory', 'Clock', '历史版本与回退', d.id) +
         menu('realHostEdit', 'FileText', '在高级编辑器中打开', d.id))
-    }
-  }
-
-  async function openVersionHistoryModal(d) {
-    try {
-      const data = await apiJson(`docs/${encodeURIComponent(d.id)}/versions`)
-      const versions = Array.isArray(data?.versions) ? data.versions : []
-      const curVer = Number(data?.currentVersion || d._version || 1)
-      let overlay = $('#dshVersionModal')
-      if (overlay) overlay.remove()
-      overlay = document.createElement('div')
-      overlay.id = 'dshVersionModal'
-      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:20px'
-      let selectedVer = versions[0]?.version
-      const renderModal = () => {
-        const active = versions.find(v => v.version === selectedVer) || versions[0]
-        overlay.innerHTML = `
-          <div style="width:min(860px,96vw);max-height:84vh;background:#fff;border-radius:12px;border:1px solid #e2e8f0;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(15,23,42,.22)">
-            <div style="padding:14px 18px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between">
-              <div>
-                <div style="font-size:15px;font-weight:700;color:#0f172a">版本历史 · ${esc(d.name)}</div>
-                <div style="font-size:12px;color:#64748b;margin-top:2px">列表与预览仅显示最新版本（当前 v${curVer}），所有编辑历史均已完整保存</div>
-              </div>
-              <button type="button" id="dshVerClose" style="border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:12px">关闭</button>
-            </div>
-            <div style="flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr);overflow:hidden">
-              <div style="border-right:1px solid #e2e8f0;overflow-y:auto;padding:10px;background:#f8fafc">
-                ${versions.length === 0 ? '<div style="padding:14px;color:#64748b;font-size:12px">暂无历史版本记录</div>' : versions.map(v => `
-                  <div data-ver="${v.version}" style="padding:9px 10px;border-radius:8px;cursor:pointer;margin-bottom:6px;border:1px solid ${v.version === active?.version ? '#0ea5e9' : '#e2e8f0'};background:${v.version === active?.version ? '#f0f9ff' : '#fff'}">
-                    <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:600;color:#0f172a">
-                      <span>v${v.version}${v.version === curVer ? '（当前最新）' : ''}</span>
-                      <span style="font-size:11px;color:#64748b;font-weight:400">${(v.body || '').length} 字</span>
-                    </div>
-                    <div style="font-size:11px;color:#64748b;margin-top:3px">${esc((v.createdAt || '').replace('T', ' ').slice(0, 19))}</div>
-                    ${v.summary ? `<div style="font-size:11px;color:#0369a1;margin-top:2px">${esc(v.summary)}</div>` : ''}
-                  </div>
-                `).join('')}
-              </div>
-              <div style="display:flex;flex-direction:column;min-height:0;overflow:hidden">
-                <div style="padding:10px 14px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;background:#fff">
-                  <span style="font-size:12.5px;font-weight:600;color:#334155">${active ? `预览 v${active.version}：${esc(active.title || d.name)}` : ''}</span>
-                  ${active && active.version !== curVer ? `<button type="button" id="dshVerRestore" style="background:#0ea5e9;color:#fff;border:none;border-radius:6px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer">回退到 v${active.version}</button>` : '<span style="font-size:11.5px;color:#16a34a">当前即为最新版本</span>'}
-                </div>
-                <pre style="flex:1;margin:0;padding:14px 16px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.7;color:#1e293b;background:#fff">${esc(active?.body || '（空内容）')}</pre>
-              </div>
-            </div>
-          </div>
-        `
-        overlay.querySelector('#dshVerClose')?.addEventListener('click', () => overlay.remove())
-        overlay.querySelectorAll('[data-ver]').forEach(el => {
-          el.addEventListener('click', () => { selectedVer = Number(el.getAttribute('data-ver')); renderModal() })
-        })
-        overlay.querySelector('#dshVerRestore')?.addEventListener('click', async () => {
-          if (!active) return
-          try {
-            const restored = await apiJson(`docs/${encodeURIComponent(d.id)}/versions/${active.version}/restore`, { method: 'POST', body: '{}' })
-            d._bodyText = restored.body
-            d._version = restored.version
-            d.pages = splitTextToPages(restored.body)
-            d.charCount = (restored.body || '').length
-            editingDocId = ''
-            overlay.remove()
-            toast(`已回退到 v${active.version}（已保存为最新 v${restored.version}，历史版本均已保留）`)
-            renderHead()
-            void preview()
-            void syncFromBackend(true)
-          } catch (err) {
-            toast('版本回退失败：' + (err.message || err))
-          }
-        })
-      }
-      overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove() })
-      document.body.appendChild(overlay)
-      renderModal()
-    } catch (err) {
-      toast('获取版本历史失败：' + (err.message || err))
     }
   }
 
@@ -519,10 +418,11 @@
 
   const origPreview = preview
   preview = async function realPreview() {
+    const request = ++previewSequence
+    if (activeOfficeViewer) { activeOfficeViewer.destroy(); activeOfficeViewer = null }
     const d = pane()
     if (!d) {
       editingDocId = ''
-      if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
       return origPreview()
     }
     if (editingDocId && editingDocId !== d.id) {
@@ -533,10 +433,8 @@
       return
     }
     const base = await resolveApiBase()
+    if (request !== previewSequence || pane()?.id !== d.id) return
     const fmt = d.fmt.toUpperCase()
-    const isPdf = fmt === 'PDF'
-    const isOffice = ['DOC', 'DOCX', 'PPT', 'PPTX', 'XLS', 'XLSX'].includes(fmt)
-    const isHtml = fmt === 'HTML' || fmt === 'HTM'
 
     // 并行拉取正文、引用反查与 180 天操作日志
     const metaPromise = Promise.all([
@@ -557,111 +455,35 @@
       }))
     })
 
-    // 1. 音视频：直接设 d.url 交给原型原生 preview() 渲染（含 Range 206），并在直链失败时自动回退 Blob URL
-    if (media(fmt)) {
-      const fileUrl = `${base}/docs/${encodeURIComponent(d.id)}/file`
-      d.url = fileUrl
-      origPreview()
-      const mediaEl = $('#doc audio, #doc video')
-      if (mediaEl) {
-        mediaEl.onerror = async () => {
-          try {
-            const res = await fetch(fileUrl, { credentials: 'include', headers: HEADERS })
-            if (!res.ok) return
-            if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl)
-            activeBlobUrl = URL.createObjectURL(await res.blob())
-            if (pane()?.id === d.id) mediaEl.src = activeBlobUrl
-          } catch {}
-        }
-      }
-      void metaPromise
-      return
-    }
-
-    // 2. 用户主动切到「提取正文」或纯文本/Markdown 文档（彻底绕开原型里对 PPTX 硬编码的示例 banner）
-    const isMdLike = ['MD', 'MARKDOWN', 'WEB', 'RICH'].includes(fmt)
-    if (d._showText || (!isPdf && !isOffice && !isHtml && !isImg(fmt))) {
-      const savedUrl = d.url
-      d.url = ''
-      if (isMdLike || isOffice || isPdf) {
-        $('#doc').style.maxWidth = '920px'
-        $('#doc').innerHTML = '<div class="empty">正在加载文档正文…</div>'
-        $('#dock').innerHTML = ''
-        await metaPromise
-        if (pane()?.id !== d.id) { d.url = savedUrl; return }
-        const bodyText = String(d._bodyText || '').trim()
-        $('#doc').style.maxWidth = '920px'
-        $('#doc').innerHTML = bodyText
-          ? `<article class="dsh-md-paper">${renderMarkdownHtml(bodyText)}</article>`
-          : `<div class="empty"><strong>${esc(d.name)}</strong><p style="margin-top:8px;color:var(--mut)">该文件暂无提取正文，请点击右上角「Univer 编辑」或下载原件查看。</p></div>`
-        $('#dock').innerHTML = ''
-        return
-      }
-      origPreview()
-      await metaPromise
-      if (pane()?.id !== d.id) { d.url = savedUrl; return }
-      origPreview()
-      return
-    }
-
-    // 3. 图片 / PDF / Office(PDF) / HTML：先显示加载态（绝不先调用带假示例的 origPreview）
-    if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
-    $('#doc').style.maxWidth = '1120px'
-    $('#doc').innerHTML = `<div class="empty">正在加载 ${esc(d.name)} ${isOffice ? '版式预览' : '预览'}…</div>`
+    renderHead()
+    $('#stage').classList.remove('noFile')
+    $('#doc').style.cssText = ''
+    $('#doc').style.maxWidth = 'none'
+    $('#doc').innerHTML = '<div class="empty">正在加载文件预览…</div>'
     $('#dock').innerHTML = ''
-    const ep = isOffice ? `docs/${encodeURIComponent(d.id)}/office-preview` : `docs/${encodeURIComponent(d.id)}/file`
+    $('#docFind').hidden = true
+    $('#find').value = ''
+    viewer.scrollTo({ top: 0, left: 0, behavior: 'instant' })
     try {
-      const res = await fetch(`${base}/${ep}`, {
-        credentials: 'include',
-        headers: { ...HEADERS, accept: (isPdf || isOffice) ? 'application/pdf' : '*/*' },
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      if (isHtml) {
-        const htmlText = await res.text()
-        if (pane()?.id !== d.id) return
-        $('#doc').style.maxWidth = '1120px'
-        $('#doc').innerHTML = ''
-        const ifr = document.createElement('iframe')
-        ifr.sandbox = 'allow-same-origin allow-scripts'
-        ifr.srcdoc = htmlText
-        ifr.style.cssText = 'width:100%;height:calc(100dvh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff'
-        $('#doc').appendChild(ifr)
-        $('#dock').innerHTML = ''
-      } else {
-        const buf = await res.arrayBuffer()
-        const respCt = (res.headers.get('content-type') || '').toLowerCase()
-        if ((isPdf || isOffice) && !respCt.includes('application/pdf')) {
-          const headBytes = new Uint8Array(buf.slice(0, 5))
-          const isPdfMagic = headBytes[0] === 0x25 && headBytes[1] === 0x50 && headBytes[2] === 0x44 && headBytes[3] === 0x46
-          if (!isPdfMagic) throw new Error('返回的不是有效 PDF 预览流')
-        }
-        const mime = (isPdf || isOffice) ? 'application/pdf' : (res.headers.get('content-type') || 'application/octet-stream')
-        activeBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }))
-        if (pane()?.id !== d.id) return
-        if (isImg(fmt)) {
-          d.url = activeBlobUrl
-          origPreview()
-        } else {
-          // PDF 与 Office(PDF) 宽幅展示
-          $('#doc').style.maxWidth = '1120px'
-          $('#doc').innerHTML = `<iframe title="${esc(d.name)}" src="${activeBlobUrl}" style="width:100%;height:calc(100dvh - 140px);border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>`
-          $('#dock').innerHTML = ''
-        }
-      }
+      const [runtime, response] = await Promise.all([
+        loadOfficeViewer(),
+        fetch(`${base}/docs/${encodeURIComponent(d.id)}/file`, { credentials: 'include', headers: { ...HEADERS, accept: '*/*' } }),
+      ])
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.blob()
+      if (request !== previewSequence || pane()?.id !== d.id) return
+      const host = document.createElement('div')
+      host.style.cssText = 'width:100%;height:calc(100dvh - 160px);min-height:320px'
+      $('#doc').replaceChildren(host)
+      const baseName = d.original || d.name || '文件'
+      const extension = ['WEB', 'RICH'].includes(fmt) ? 'md' : fmt.toLowerCase()
+      const markdownFallback = data.type.toLowerCase().startsWith('text/markdown') && !/\.(md|markdown)$/iu.test(baseName)
+      const name = markdownFallback ? `${baseName}.md` : /\.[a-z0-9]+$/iu.test(baseName) ? baseName : `${baseName}.${extension}`
+      activeOfficeViewer = runtime.render({ container: host, data, name })
       void metaPromise
     } catch (err) {
-      await metaPromise
-      if (pane()?.id !== d.id) return
-      // 版式预览失败：用真实提取正文渲染，绝不走 interact.html 带示例插画的 origPreview()
-      d._showText = true
-      d.url = ''
-      const bodyText = String(d._bodyText || '').trim()
-      $('#doc').style.maxWidth = '920px'
-      $('#doc').innerHTML = bodyText
-        ? `<article class="dsh-md-paper">${renderMarkdownHtml(bodyText)}</article>`
-        : `<div class="empty"><strong>${esc(d.name)}</strong><p style="margin-top:8px;color:var(--mut)">当前机器暂不支持 Office 版式转换（${esc(err.message)}），且未提取到正文。可点击右上角「Univer 编辑」或下载原件。</p></div>`
-      $('#dock').innerHTML = ''
-      toast(`版式预览暂不可用（${err.message}），已切换为提取正文`)
+      if (request !== previewSequence || pane()?.id !== d.id) return
+      $('#doc').innerHTML = `<div class="empty"><strong>文件预览不可用</strong><span>${esc(err?.message || '请稍后重试')}</span>${btn('realRetryPreview', '重试', d.id, 'btn', 'RefreshCw')}</div>`
     }
   }
 
@@ -852,6 +674,8 @@
   }
 
   function enterInlineEdit(d) {
+    previewSequence++
+    if (activeOfficeViewer) { activeOfficeViewer.destroy(); activeOfficeViewer = null }
     closePop()
     if (current !== d.id) {
       current = d.id
@@ -1223,36 +1047,8 @@
       }, 600)
       return
     }
-    if (doName === 'realToggleText') {
-      const d = get(id)
-      if (!d) return
-      d._showText = !d._showText
+    if (doName === 'realRetryPreview') {
       void preview()
-      return
-    }
-    if (doName === 'toggleChat') {
-      closePop()
-      if (window.parent && window.parent !== window) {
-        const d = pane()
-        window.parent.postMessage({
-          type: 'dsh-interact-action',
-          action: 'toggle-chat',
-          ...(d ? {
-            docId: d.id,
-            title: d.name || d.id,
-            originalFilename: d.original || d.name || d.id,
-            format: (d.fmt || 'md').toLowerCase(),
-            sourceSessionId: d.sourceSessionId || d.sessionId || '',
-          } : {}),
-        }, '*')
-        return
-      }
-      return origExec(doName, id, el)
-    }
-    if (doName === 'realVersionHistory') {
-      closePop()
-      const d = get(id) || pane()
-      if (d) void openVersionHistoryModal(d)
       return
     }
     if (doName === 'realInlineEdit') {
@@ -1304,6 +1100,40 @@
     }
     return origExec(doName, id, el)
   }
+
+  let hostChatEnabled = false
+  function notifyPreviewChanged() {
+    if (!hostChatEnabled) return
+    const doc = pane()
+    window.parent.postMessage({
+      type: 'dsh-interact-action',
+      action: 'preview-changed',
+      docId: doc?.id || '',
+      title: doc?.name || '',
+      originalFilename: doc?.original || '',
+      format: doc?.fmt || '',
+      sourceSessionId: doc?.sourceSessionId || '',
+    }, window.location.origin)
+  }
+  const originalSyncLibraryPanels = syncLibraryPanels
+  syncLibraryPanels = function () {
+    originalSyncLibraryPanels()
+    notifyPreviewChanged()
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.origin !== window.location.origin || event.data?.type !== 'dsh-interact-host' || event.data.action !== 'enable-chat') return
+    if (hostChatEnabled) return
+    hostChatEnabled = true
+    const chatName = $('#chatName')
+    chatName.hidden = true
+    chatName.parentElement.insertAdjacentHTML('beforeend', '<span class="row" style="padding-left:7px">' + spark + '<span>资料对话</span></span>')
+    for (const selector of ['#messages', '.composeArea']) {
+      const element = $(selector)
+      element.inert = true
+      element.setAttribute('aria-hidden', 'true')
+    }
+    notifyPreviewChanged()
+  })
 
   // 启动加载真实数据 + 订阅 SSE 实时推送
   void resolveApiBase().then(base => {

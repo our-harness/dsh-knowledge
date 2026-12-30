@@ -60,6 +60,7 @@ export interface NativeSessionBinding {
   sessionId?: string
   eventSource?: NativeSessionEventSource
   session?: NativeSessionFace
+  ctx?: unknown
 }
 
 /** The subset of `SessionReference` the mirror owns and releases. */
@@ -206,9 +207,12 @@ export interface NativeSessionPaneProps {
   file?: NativeSessionFile | undefined
   /** Optional heading override. */
   title?: string | undefined
+  directSession?: boolean | undefined
+  requireFileAttachment?: boolean | undefined
+  onSessionCreated?: ((id: string) => void) | undefined
 }
 
-export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title, apiBase }: NativeSessionPaneProps) {
+export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, title, apiBase, directSession = false, requireFileAttachment = false, onSessionCreated }: NativeSessionPaneProps) {
   const [binding, setBinding] = useState<NativeSessionBinding | undefined>()
   const [entries, setEntries] = useState<readonly SessionEntryLike[]>(EMPTY_ENTRIES)
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>()
@@ -218,6 +222,8 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [pendingAttachment, setPendingAttachment] = useState<{ id: string; sessionId: string; name: string; receiptId: string }>()
+  const [attachmentStatus, setAttachmentStatus] = useState<'pending' | 'ready' | 'error'>(requireFileAttachment ? 'pending' : 'ready')
+  const [attachmentRetry, setAttachmentRetry] = useState(0)
   const [knowledgeOpen, setKnowledgeOpen] = useState(false)
   const [knowledgeQuery, setKnowledgeQuery] = useState('')
   const [knowledgeBusy, setKnowledgeBusy] = useState(false)
@@ -269,6 +275,10 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   // back resumes the same conversation instead of starting over.
   const sideSessionKey = `dsh-knowledge.side-session.${cwd ?? 'global'}`
   useEffect(() => {
+    if (directSession) {
+      setActiveSessionId(sessionId)
+      return undefined
+    }
     if (sessions === undefined) return undefined
     if (typeof sessions.create !== 'function') {
       setActiveSessionId(sessionId)
@@ -308,7 +318,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
       setActiveSessionId(sessionId)
     })
     return () => { cancelled = true }
-  }, [cwd, sessions, sessionId, sideSessionKey])
+  }, [cwd, sessions, sessionId, sideSessionKey, directSession])
 
   useEffect(() => {
     setBinding(undefined)
@@ -367,7 +377,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   const send = async (): Promise<void> => {
     const value = text.trim()
     const face = binding?.session
-    if (value.length === 0 || face === undefined || sending) return
+    if (value.length === 0 || face === undefined || sending || requireFileAttachment && attachmentStatus !== 'ready') return
     setSending(true)
     setError('')
     try {
@@ -391,11 +401,19 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
   useEffect(() => {
     const current = file
     const face = binding?.session
-    if (current === undefined || face === undefined || fileUpload === undefined || activeSessionId === undefined) return undefined
+    if (current === undefined || face === undefined || activeSessionId === undefined) return undefined
+    if (fileUpload === undefined) {
+      if (requireFileAttachment) {
+        setError('当前宿主不支持文件上传，无法关联当前文件。')
+        setAttachmentStatus('error')
+      }
+      return undefined
+    }
     const requestKey = JSON.stringify([activeSessionId, current.id, current.url])
     if (attemptedFileRef.current === requestKey) return undefined
     attemptedFileRef.current = requestKey
     setPendingAttachment(undefined)
+    setAttachmentStatus('pending')
     const controller = new AbortController()
     void (async () => {
       try {
@@ -425,15 +443,19 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
         if (receiptId === undefined) throw new Error('上传成功但没有拿到附件回执')
         if (controller.signal.aborted) return
         setPendingAttachment({ id: current.id, sessionId: activeSessionId, name, receiptId })
+        setAttachmentStatus('ready')
       } catch (failure) {
-        if (!controller.signal.aborted) setError(errorMessage(failure))
+        if (!controller.signal.aborted) {
+          setError(errorMessage(failure))
+          setAttachmentStatus('error')
+        }
       }
     })()
     return () => {
       controller.abort()
       if (attemptedFileRef.current === requestKey) attemptedFileRef.current = undefined
     }
-  }, [activeSessionId, binding?.session, file, fileUpload])
+  }, [activeSessionId, binding?.session, file?.id, file?.name, file?.url, file?.kind, fileUpload, requireFileAttachment, attachmentRetry])
 
   const startNewSession = async (): Promise<void> => {
     if (sessions === undefined || typeof sessions.create !== 'function' || creating) return
@@ -441,7 +463,8 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
     setError('')
     try {
       const id = await sessions.create(cwd === undefined ? undefined : { cwd })
-      try { globalThis.localStorage?.setItem(sideSessionKey, id) } catch { /* private mode */ }
+      if (directSession) onSessionCreated?.(id)
+      else try { globalThis.localStorage?.setItem(sideSessionKey, id) } catch { /* private mode */ }
       setActiveSessionId(id)
     } catch (failure) {
       setError(errorMessage(failure))
@@ -450,7 +473,7 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
     }
   }
 
-  const disabled = binding?.session === undefined || sending || creating
+  const disabled = binding?.session === undefined || sending || creating || requireFileAttachment && attachmentStatus !== 'ready'
   const shortId = activeSessionId === undefined ? '' : activeSessionId.length > 12 ? `${activeSessionId.slice(0, 12)}…` : activeSessionId
 
   return (
@@ -479,6 +502,10 @@ export function NativeSessionPane({ sessions, sessionId, cwd, fileUpload, file, 
       </header>
       <div className="dsh-knowledge-repo-session-body" ref={scroller} aria-live="polite">
         {error.length > 0 && <p className="dsh-knowledge-repo-session-error" role="alert">{error}</p>}
+        {requireFileAttachment && attachmentStatus === 'pending' && <p className="dsh-knowledge-repo-session-hint" role="status">正在关联当前文件…</p>}
+        {requireFileAttachment && attachmentStatus === 'error' && fileUpload !== undefined && (
+          <button type="button" onClick={() => { setError(''); setAttachmentRetry(value => value + 1) }}>重试关联文件</button>
+        )}
         {binding === undefined && error.length === 0 && (
           <p className="dsh-knowledge-repo-session-hint" role="status">
             {sessions !== undefined && typeof sessions.retain === 'function' && activeSessionId !== undefined

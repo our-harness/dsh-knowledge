@@ -36,12 +36,20 @@ export interface RenderInput {
 
 let active: FileViewer | undefined
 let workerUrl: string | undefined
+const viewerScriptUrl = typeof document === 'undefined' ? undefined : (document.currentScript as HTMLScriptElement | null)?.src
 
 /** PDF worker 作为独立文件随插件下发（构建时拷贝），离线可用、不进主 bundle。 */
 function pdfWorkerSrc(): string | undefined {
   if (workerUrl !== undefined) return workerUrl
   const fileName = typeof __PDF_WORKER_FILE__ === 'string' ? __PDF_WORKER_FILE__ : ''
   if (fileName.length === 0) return undefined
+  if (viewerScriptUrl) {
+    const script = new URL(viewerScriptUrl, window.location.href)
+    const worker = new URL(fileName, script)
+    worker.search = script.search
+    workerUrl = worker.href
+    return workerUrl
+  }
   const base = new URL(window.location.href)
   base.search = ''
   base.hash = ''

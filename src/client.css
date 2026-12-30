@@ -2859,6 +2859,9 @@ body[data-ds-dark-theme] .dsh-kn-ai-chat-pill {
   flex: 1 1 auto;
   min-height: 0;
 }
+.dsh-knowledge-preview-chat > .dsh-knowledge-repo-session {
+  flex: 1 1 auto;
+}
 .dsh-kn-native-chat-empty {
   display: flex;
   flex-direction: column;

@@ -866,7 +866,7 @@ export interface KnowledgeNativeRepoProps {
   /** Jump directly to a DSH session in the main conversation workspace. */
   onOpenSession?: ((sessionId: string) => void) | undefined
   /** Right column: receives the file currently previewed, or undefined, plus its sourceSessionId when available. */
-  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined; sourceSessionId?: string | undefined }) => ReactNode
+  sessionPane?: (input: { file: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined; apiBase: string | undefined; sourceSessionId?: string | undefined; fileScoped?: boolean | undefined }) => ReactNode
 }
 
 export function KnowledgeNativeRepo({
@@ -2463,12 +2463,11 @@ export function KnowledgeNativeRepo({
   const effectiveSidebarCollapsed = wikiView ? false : sidebarCollapsed
   const effectiveSourceSessionId = activeDocSourceSessionId ?? selection?.sourceSessionId
 
-  const effectiveApiBase = apiBase ?? DEFAULT_MANAGEMENT_API_BASE
-  if (v14Workbench && filesOnlyMode) {
+  if (v14Workbench && filesOnlyMode && apiBase !== undefined) {
     return (
       <div className="dsh-knowledge-repo" data-native-repo="true" data-files-only="true" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
         <V14TestWorkbench
-          apiBase={effectiveApiBase}
+          apiBase={apiBase}
           onExit={() => setV14Workbench(false)}
           onOpenWiki={() => { setWikiView(true); setConfigView(false); setSidebarCollapsed(false); setWikiReloadToken(v => v + 1) }}
           onOpenConfig={() => { setConfigInitialTab('general'); setConfigView(true); setWikiView(false) }}
@@ -2489,12 +2488,13 @@ export function KnowledgeNativeRepo({
           }}
           {...(sessionPane ? {
             renderChatPane: (doc, overrideSessionId) => sessionPane({
-              apiBase: effectiveApiBase,
+              apiBase,
+              fileScoped: true,
               ...(overrideSessionId ? { sourceSessionId: overrideSessionId } : doc?.sourceSessionId ? { sourceSessionId: doc.sourceSessionId } : {}),
               file: doc ? {
                 id: doc.id,
                 name: doc.title,
-                url: `${effectiveApiBase}/docs/${encodeURIComponent(doc.id)}/${['md', 'txt', 'html'].includes(doc.format) ? 'text' : 'file'}`,
+                url: `${apiBase}/docs/${encodeURIComponent(doc.id)}/${['md', 'txt', 'html'].includes(doc.format) ? 'text' : 'file'}`,
                 kind: ['md', 'txt', 'html'].includes(doc.format) ? 'text' : 'binary',
               } : undefined,
             }),
@@ -4937,13 +4937,12 @@ function NativeDocumentPane({ apiBase, selection, enabled, baseName, sessionId, 
           ? 'DSH 还运行着旧版知识库插件，重启后即可用可编辑副本。'
           : '当前知识库服务未返回可保存的编辑副本')
       }
-      const viewerUrlWithBase = withBrowserBasePath(url)
-      const viewer = await fetch(viewerUrlWithBase, { credentials: 'include', cache: 'no-store' })
+      const viewer = await fetch(url, { credentials: 'include', cache: 'no-store' })
       if (!viewer.ok) throw new Error(`无法打开 Univer 编辑器（HTTP ${viewer.status}）`)
       await viewer.body?.cancel()
       setOfficeHandle(handleId)
       setOfficeNotice('')
-      setUniverUrl(viewerUrlWithBase)
+      setUniverUrl(url)
     } catch (failure) {
       // 服务端已经建了副本、但 viewer 打不开时立刻释放，避免反复重试把副本配额占满。
       if (handleId.length > 0) {
