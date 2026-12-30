@@ -192,7 +192,7 @@
   },
   "publishConfig": {
     "access": "public",
-    "registry": "http://36.138.53.195:4873/"
+    "registry": "http://moma.hq.cmcc/moma-harness/npm/"
   },
   "repository": {
     "type": "git",

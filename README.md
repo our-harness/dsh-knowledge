@@ -113,10 +113,10 @@ AI 回写不再需要“先打开目标文档”才能看到：
 
 ### 方式一：moma 私有源（推荐）
 
-moma 是团队 npm 镜像：`http://36.138.53.195:4873/`，它上面的包名与源码一致：
+moma 是团队 npm 镜像：`http://moma.hq.cmcc/moma-harness/npm/`，它上面的包名与源码一致：
 
 ```bash
-dsh plugin --profile web add @cmjt/dsh-knowledge --registry http://36.138.53.195:4873/
+dsh plugin --profile web add @cmjt/dsh-knowledge --registry http://moma.hq.cmcc/moma-harness/npm/
 ```
 
 需要固定版本时写 `@cmjt/dsh-knowledge@2.62.2`（当前最新 `2.62.2`）。
@@ -292,4 +292,4 @@ DSH 更新后不再为了补版本声明单独发布插件；按实际接口和�
 
 ## 发布配置（scope）
 
-仓库根目录的 `.npmrc` 已将 `@cmjt` 作用域指向 moma 私有源（`http://36.138.53.195:4873/`），`package.json` 的 `publishConfig` 也声明了同一 registry 与 `access: public`，因此 `@cmjt/dsh-knowledge` 的发布默认走 moma。
+仓库根目录的 `.npmrc` 已将 `@cmjt` 作用域指向 moma 私有源（`http://moma.hq.cmcc/moma-harness/npm/`），`package.json` 的 `publishConfig` 也声明了同一 registry 与 `access: public`，因此 `@cmjt/dsh-knowledge` 的发布默认走 moma。
