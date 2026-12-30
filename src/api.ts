@@ -719,6 +719,52 @@ async function dispatch(
       throw httpError(422, error instanceof Error ? error.message : 'Univer 编辑启动失败')
     }
   }
+  if (segments[0] === 'docs' && segments[2] === 'versions' && segments.length === 3 && method === 'GET') {
+    requirePermission(actor.permissions, 'read')
+    const id = segments[1] as string
+    const entry = await provider.get(id)
+    if (entry === undefined) throw httpError(404, '文档不存在或已删除')
+    const rawVersions = await provider.versions(id)
+    const versions = rawVersions.map(v => ({
+      id: v.id,
+      version: v.version,
+      title: v.snapshot.title,
+      body: v.snapshot.body,
+      changeKind: v.changeKind,
+      summary: v.changeKind === 'create' ? '创建文档' : v.changeKind === 'restore' ? '版本恢复' : v.changeKind === 'archive' ? '归档' : '编辑保存',
+      createdAt: v.createdAt,
+    }))
+    return sendJson(res, 200, { id: entry.id, currentVersion: entry.version, versions })
+  }
+  if (segments[0] === 'docs' && segments[2] === 'versions' && segments[3] !== undefined && segments[4] === 'restore' && segments.length === 5 && method === 'POST') {
+    requirePermission(actor.permissions, 'write')
+    const id = segments[1] as string
+    const targetVersion = boundedInteger(segments[3], 'version', 1, 1, Number.MAX_SAFE_INTEGER)
+    const entry = await provider.get(id)
+    if (entry === undefined) throw httpError(404, '文档不存在或已删除')
+    const versions = await provider.versions(id)
+    const target = versions.find(item => item.version === targetVersion)
+    if (target === undefined) throw httpError(404, `未找到版本 v${targetVersion}`)
+    // 回退时作为新版本保存，完整保留所有历史编辑版本，列表与预览始终只显示最新版本
+    const restored = await provider.update(id, {
+      knowledgeBaseId: entry.knowledgeBaseId,
+      title: target.snapshot.title,
+      body: target.snapshot.body,
+      type: entry.type,
+      tags: entry.tags,
+      scope: entry.scope,
+      confidence: entry.confidence,
+      ...(entry.source === undefined ? {} : { source: entry.source }),
+      ...(entry.group === undefined ? {} : { group: entry.group }),
+    })
+    return sendJson(res, 200, {
+      id: restored.id,
+      title: restored.title,
+      version: restored.version,
+      body: restored.body,
+      restoredFrom: targetVersion,
+    })
+  }
   if (segments[0] === 'docs' && segments[2] === 'file' && segments.length === 3 && method === 'GET') {
     requirePermission(actor.permissions, 'read')
     const id = segments[1] as string
