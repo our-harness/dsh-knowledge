@@ -578,19 +578,22 @@
       return
     }
 
-    // 2. 用户主动切到「提取正文」或纯文本/Markdown 文档
+    // 2. 用户主动切到「提取正文」或纯文本/Markdown 文档（彻底绕开原型里对 PPTX 硬编码的示例 banner）
     const isMdLike = ['MD', 'MARKDOWN', 'WEB', 'RICH'].includes(fmt)
     if (d._showText || (!isPdf && !isOffice && !isHtml && !isImg(fmt))) {
       const savedUrl = d.url
       d.url = ''
-      if (isMdLike && !d._showText) {
-        $('#doc').style.maxWidth = '880px'
-        $('#doc').innerHTML = '<div class="empty">正在渲染文档…</div>'
+      if (isMdLike || isOffice || isPdf) {
+        $('#doc').style.maxWidth = '920px'
+        $('#doc').innerHTML = '<div class="empty">正在加载文档正文…</div>'
         $('#dock').innerHTML = ''
         await metaPromise
         if (pane()?.id !== d.id) { d.url = savedUrl; return }
-        $('#doc').style.maxWidth = '880px'
-        $('#doc').innerHTML = `<article class="dsh-md-paper">${renderMarkdownHtml(d._bodyText || '')}</article>`
+        const bodyText = String(d._bodyText || '').trim()
+        $('#doc').style.maxWidth = '920px'
+        $('#doc').innerHTML = bodyText
+          ? `<article class="dsh-md-paper">${renderMarkdownHtml(bodyText)}</article>`
+          : `<div class="empty"><strong>${esc(d.name)}</strong><p style="margin-top:8px;color:var(--mut)">该文件暂无提取正文，请点击右上角「Univer 编辑」或下载原件查看。</p></div>`
         $('#dock').innerHTML = ''
         return
       }
@@ -601,9 +604,11 @@
       return
     }
 
-    // 3. 图片 / PDF / Office(PDF) / HTML：通过 fetch 拉取 Blob URL 绕开 CSP sandbox，再按原型容器渲染
-    origPreview()
+    // 3. 图片 / PDF / Office(PDF) / HTML：先显示加载态（绝不先调用带假示例的 origPreview）
     if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null }
+    $('#doc').style.maxWidth = '1120px'
+    $('#doc').innerHTML = `<div class="empty">正在加载 ${esc(d.name)} ${isOffice ? '版式预览' : '预览'}…</div>`
+    $('#dock').innerHTML = ''
     const ep = isOffice ? `docs/${encodeURIComponent(d.id)}/office-preview` : `docs/${encodeURIComponent(d.id)}/file`
     try {
       const res = await fetch(`${base}/${ep}`, {
@@ -624,6 +629,12 @@
         $('#dock').innerHTML = ''
       } else {
         const buf = await res.arrayBuffer()
+        const respCt = (res.headers.get('content-type') || '').toLowerCase()
+        if ((isPdf || isOffice) && !respCt.includes('application/pdf')) {
+          const headBytes = new Uint8Array(buf.slice(0, 5))
+          const isPdfMagic = headBytes[0] === 0x25 && headBytes[1] === 0x50 && headBytes[2] === 0x44 && headBytes[3] === 0x46
+          if (!isPdfMagic) throw new Error('返回的不是有效 PDF 预览流')
+        }
         const mime = (isPdf || isOffice) ? 'application/pdf' : (res.headers.get('content-type') || 'application/octet-stream')
         activeBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }))
         if (pane()?.id !== d.id) return
@@ -641,10 +652,15 @@
     } catch (err) {
       await metaPromise
       if (pane()?.id !== d.id) return
-      // 版式预览失败自动平滑降级到原型提取正文页
+      // 版式预览失败：用真实提取正文渲染，绝不走 interact.html 带示例插画的 origPreview()
       d._showText = true
       d.url = ''
-      origPreview()
+      const bodyText = String(d._bodyText || '').trim()
+      $('#doc').style.maxWidth = '920px'
+      $('#doc').innerHTML = bodyText
+        ? `<article class="dsh-md-paper">${renderMarkdownHtml(bodyText)}</article>`
+        : `<div class="empty"><strong>${esc(d.name)}</strong><p style="margin-top:8px;color:var(--mut)">当前机器暂不支持 Office 版式转换（${esc(err.message)}），且未提取到正文。可点击右上角「Univer 编辑」或下载原件。</p></div>`
+      $('#dock').innerHTML = ''
       toast(`版式预览暂不可用（${err.message}），已切换为提取正文`)
     }
   }
