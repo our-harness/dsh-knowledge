@@ -951,8 +951,11 @@ function KnowledgeWorkspace(allProps: ConversationSlotProps & { client: ClientCo
                 sessionPane={({ file: previewedFile, apiBase, sourceSessionId }) => (
                   runtimeSlotProps.SessionProvider && runtimeSlotProps.renderSlot
                     ? <EmbeddedDshConversation
+                        client={client}
                         sessions={sessions}
-                        targetSessionId={sourceSessionId ?? sessionId}
+                        sourceSessionId={sourceSessionId}
+                        fallbackSessionId={sessionId}
+                        file={previewedFile}
                         cwd={projectId}
                         SessionProvider={runtimeSlotProps.SessionProvider}
                         renderSlot={runtimeSlotProps.renderSlot}
@@ -1009,28 +1012,104 @@ function EmbeddedConversationContent(props: Record<string, unknown>): JSX.Elemen
   }, { slots: { views: EmbeddedConversationChatView } })
 }
 
-/** 直接挂载 DSH 0.3.0 原生完整对话组件（SessionProvider + conversation.content），默认指向文件所在原始会话。 */
+const autoDocSessionMap = new Map<string, string>()
+
+/** 直接挂载 DSH 0.3.0 原生完整对话组件：有关联原始会话则直连；无关联原始会话时自动新建会话并将当前文档作为附件带入。 */
 function EmbeddedDshConversation({
+  client,
   sessions,
-  targetSessionId,
+  sourceSessionId,
+  fallbackSessionId,
+  file,
   cwd,
   SessionProvider,
   renderSlot,
 }: {
+  client: ClientContext
   sessions: NativeSessionsService | undefined
-  targetSessionId: string | undefined
+  sourceSessionId: string | undefined
+  fallbackSessionId: string | undefined
+  file?: { id: string; name: string; url: string; kind: 'text' | 'binary' } | undefined
   cwd: string | undefined
   SessionProvider: React.ComponentType<{ session: unknown; children?: React.ReactNode }>
   renderSlot: (name: string, props: Record<string, unknown>) => React.ReactNode
 }) {
-  const [activeId, setActiveId] = useState<string | undefined>(targetSessionId)
+  const [activeId, setActiveId] = useState<string | undefined>(sourceSessionId ?? (file ? autoDocSessionMap.get(file.id) : fallbackSessionId))
   const [sessionRef, setSessionRef] = useState<unknown>(undefined)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  const attachedKeyRef = useRef('')
+
+  const seedAttachmentDraft = useCallback((targetId: string, doc: { id: string; name: string; url: string; kind: 'text' | 'binary' }) => {
+    const key = `${targetId}:${doc.id}`
+    if (attachedKeyRef.current === key) return
+    attachedKeyRef.current = key
+    const conversation = client.get('conversation') as {
+      input?: { for(scope: unknown): { setDraft?(text: string): void } }
+    } | undefined
+    const scopeFn = (sessions as { scope?(id: string): unknown } | undefined)?.scope
+    if (!conversation?.input?.for || !scopeFn) return
+    let attempts = 0
+    const trySeed = (): void => {
+      attempts += 1
+      const scope = scopeFn(targetId)
+      if (scope !== undefined) {
+        try {
+          conversation.input!.for(scope).setDraft?.(`请结合附件文档《${doc.name}》（文档ID: ${doc.id}）回答我的问题：\n`)
+          return
+        } catch { /* retry while input mounts */ }
+      }
+      if (attempts < 30) globalThis.setTimeout(trySeed, 80)
+    }
+    globalThis.setTimeout(trySeed, 60)
+  }, [client, sessions])
 
   useEffect(() => {
-    setActiveId(targetSessionId)
-  }, [targetSessionId])
+    let cancelled = false
+    if (sourceSessionId) {
+      setActiveId(sourceSessionId)
+      return
+    }
+    if (file) {
+      const cached = autoDocSessionMap.get(file.id)
+      if (cached) {
+        setActiveId(cached)
+        seedAttachmentDraft(cached, file)
+        return
+      }
+      if (sessions?.create) {
+        setCreating(true)
+        setError('')
+        void sessions.create(cwd ? { cwd } : undefined).then(newId => {
+          if (cancelled) return
+          autoDocSessionMap.set(file.id, newId)
+          setActiveId(newId)
+          seedAttachmentDraft(newId, file)
+        }).catch(err => {
+          if (cancelled) return
+          setError(err instanceof Error ? err.message : '自动创建新会话失败')
+        }).finally(() => {
+          if (!cancelled) setCreating(false)
+        })
+        return () => { cancelled = true }
+      }
+    }
+    if (fallbackSessionId) {
+      setActiveId(fallbackSessionId)
+      return
+    }
+    if (sessions?.create) {
+      setCreating(true)
+      void sessions.create(cwd ? { cwd } : undefined).then(newId => {
+        if (!cancelled) setActiveId(newId)
+      }).catch(err => {
+        if (!cancelled) setError(err instanceof Error ? err.message : '创建会话失败')
+      }).finally(() => {
+        if (!cancelled) setCreating(false)
+      })
+    }
+    return () => { cancelled = true }
+  }, [sourceSessionId, fallbackSessionId, file?.id, file?.name, cwd, sessions, seedAttachmentDraft])
 
   useEffect(() => {
     setError('')
@@ -1057,6 +1136,10 @@ function EmbeddedDshConversation({
     setError('')
     try {
       const id = await sessions.create(cwd ? { cwd } : undefined)
+      if (file) {
+        autoDocSessionMap.set(file.id, id)
+        seedAttachmentDraft(id, file)
+      }
       setActiveId(id)
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建会话失败')
@@ -1066,22 +1149,38 @@ function EmbeddedDshConversation({
   }
 
   return (
-    <aside className="dsh-knowledge-repo-session dsh-kn-native-chat" data-sidechat="" data-sidebar-chat="" aria-label="DSH 原生会话">
+    <aside
+      className="dsh-knowledge-repo-session dsh-kn-native-chat"
+      data-sidechat=""
+      data-sidebar-chat=""
+      aria-label="DSH 原生会话"
+      style={{ width: '100%', height: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+    >
+      {file && !sourceSessionId && (
+        <div style={{ flex: 'none', padding: '6px 12px', fontSize: 11.5, borderBottom: '1px solid var(--dsh-border, #e5e7eb)', background: 'var(--dsh-surface-subtle, #f8fafc)', color: 'var(--dsh-muted, #475569)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>📎 已附带当前文档：《{file.name}》</span>
+          <button type="button" onClick={() => { void startNewSession() }} disabled={creating} style={{ flex: 'none', fontSize: 11, border: '1px solid var(--dsh-border, #cbd5e1)', borderRadius: 5, padding: '1px 7px', background: 'transparent', cursor: 'pointer' }}>新会话</button>
+        </div>
+      )}
       {error ? (
         <div className="dsh-kn-native-chat-empty">
           <p>{error}</p>
-          <button type="button" onClick={() => { void startNewSession() }} disabled={creating}>新建会话</button>
+          <button type="button" onClick={() => { void startNewSession() }} disabled={creating}>重试新建会话</button>
         </div>
       ) : sessionRef ? (
-        <SessionProvider session={sessionRef}>
-          {renderSlot('knowledge.embedded.conversation', {})}
-        </SessionProvider>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <SessionProvider session={sessionRef}>
+            {renderSlot('knowledge.embedded.conversation', {})}
+          </SessionProvider>
+        </div>
       ) : (
         <div className="dsh-kn-native-chat-empty">
-          <p>当前文件暂无关联会话</p>
-          <button type="button" onClick={() => { void startNewSession() }} disabled={creating}>
-            {creating ? '正在创建…' : '新建 DSH 会话'}
-          </button>
+          <p>{creating ? '正在打开新会话并关联当前文档…' : '正在准备 AI 对话…'}</p>
+          {!creating && (
+            <button type="button" onClick={() => { void startNewSession() }}>
+              新建 DSH 会话
+            </button>
+          )}
         </div>
       )}
     </aside>
